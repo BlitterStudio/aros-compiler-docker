@@ -62,10 +62,11 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 # Union of build deps from deadwood2 INSTALL.md (alt-abiv0 + master
 # branches) plus libtool/perl for the LHa for UNIX autoreconf bootstrap.
+# texinfo provides makeinfo, which AROS's binutils 2.40+ build requires.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
         ca-certificates curl git make gcc g++ gawk bison flex bzip2 \
-        netpbm autoconf automake libtool perl \
+        netpbm autoconf automake libtool perl texinfo \
         libx11-dev libxext-dev libc6-dev liblzo2-dev libxxf86vm-dev \
         libpng-dev gcc-multilib libsdl1.2-dev byacc python3-mako python3-yaml \
         libxcursor-dev cmake genisoimage dh-make yasm nasm \
@@ -73,8 +74,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 
-# Local crosstools patches, appended to the corresponding AROS diff before
-# the build (see patches/README comments inside each file).
+# Local patches applied to the AROS tree before the build.
 COPY patches/ /tmp/patches/
 
 # Build LHa for UNIX 1.14i-ac and stash the binary under /opt/lha-bin
@@ -96,7 +96,7 @@ RUN set -eux; \
 #
 # Branch / SDK target choice mirrors deadwood2/AROS rebuild.sh selections:
 #   - alt-abiv0 has a clean `make sdk` after `make crosstools` (selection 1)
-#   - master needs a full AROS build to populate collect-aros + linklibs
+#   - deadwood2 master needs a full AROS build to populate collect-aros + linklibs
 #     (selection 1 builds the toolchain, selection 2 builds AROS itself
 #     using --with-aros-toolchain=yes). We replicate that two-phase flow
 #     in a single build tree by re-running configure with the flag set
@@ -130,19 +130,19 @@ RUN set -eux; \
             # include files); same tree the upstream raspi-aarch64 nightlies
             # (Raspberry Pi 3/4/5 in 64-bit mode) are built from. Standalone
             # flavour: cross-compiles with the aarch64-aros GNU toolchain
-            # (gcc 6.5.0, the tree's default - newer gcc breaks its ld128
-            # math code) from the x86_64 host, no ARM host compiler needed.
+            # (the tree's own default gcc and binutils versions) from the
+            # x86_64 host, no ARM host compiler needed.
             # The ADT tree keeps its translation catalogs in git submodules,
-            # hence the recursive clone. Like x86_64-aros, the SDK needs the
-            # full AROS build (collect-aros + linklibs), so reconfigure +
-            # plain make. libgcc needs a small aarch64 fixup - see
-            # patches/gcc-6.5.0-aarch64-libgcc.patch.
+            # hence the recursive clone. `make crosstools` installs
+            # collect-aros, so after the reconfigure `make sdk` is enough;
+            # a full build also stops on any AROS program that is broken
+            # in master on the day the image is built.
             branch=master; \
             gitflags="--depth 1 --recurse-submodules --shallow-submodules"; \
             repo="${aros_repo:-https://github.com/aros-development-team/AROS.git}"; \
             cfg_target=raspi-aarch64; \
             sdk_dir=Developer; \
-            sdk_make_args=""; \
+            sdk_make_args="-s sdk"; \
             need_reconfigure=yes; \
             ;; \
         *) echo "Unknown aros_target=${aros_target}" >&2; exit 1;; \
@@ -165,12 +165,6 @@ RUN set -eux; \
         git -C /opt/aros-work/AROS apply \
             /tmp/patches/deadwood2-ahi-preserve-as.patch; \
         (cd /opt/aros-work/AROS/workbench/devs/AHI && autoconf); \
-    fi; \
-    if [ "${aros_target}" = "aarch64-aros" ]; then \
-        # libgcc needs an aarch64*-*-aros* case in config.host (soft-fp
-        # TF-mode routines); see the comments inside the patch file.
-        tr -d '\r' < /tmp/patches/gcc-6.5.0-aarch64-libgcc.patch \
-            >> /opt/aros-work/AROS/tools/crosstools/gnu/gcc-6.5.0-aros.diff; \
     fi; \
     mkdir -p /opt/aros-toolchain /opt/aros-build /opt/aros-work/portssources; \
     cd /opt/aros-build; \

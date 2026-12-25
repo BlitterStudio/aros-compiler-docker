@@ -67,7 +67,7 @@ The build:
 1. Clones the AROS source tree (deadwood2 fork for i386/x86_64, aros-development-team fork for aarch64) and the AROS-Contrib repo as `AROS/contrib/`.
 2. Builds LHa for UNIX 1.14i-ac from source.
 3. Compiles the AROS GCC/binutils cross-toolchain (`make crosstools`).
-4. Builds the AROS SDK (`make sdk` for ABIv0; full AROS for ABIv11), including the C `collect-aros` linker needed by aarch64.
+4. Builds the AROS SDK (`make sdk` for i386 and aarch64; full AROS for x86_64). The aarch64 C `collect-aros` linker comes from step 3.
 5. Installs the xadmaster.library headers via `make xadmaster-includes`.
 6. For the aarch64 runtime image only, installs stock Ubuntu 24.04 `clang-18` and exposes it as `clang`.
 
