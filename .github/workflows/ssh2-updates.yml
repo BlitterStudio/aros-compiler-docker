@@ -1,0 +1,62 @@
+name: Check SSH dependencies
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency: ssh2-updates
+
+jobs:
+  update:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [openssl, libssh2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Check official releases
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/update-ssh2.py "${{ matrix.library }}" >> "$GITHUB_OUTPUT"
+
+      - name: Propose the new pin
+        if: steps.release.outputs.version
+        id: pr
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          branch: deps/ssh2-${{ matrix.library }}
+          add-paths: ssh2/${{ matrix.library }}.pin
+          commit-message: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in the PC ABIv1 SDK
+          title: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in the PC ABIv1 SDK
+          body: |
+            [Upstream release](https://github.com/${{ matrix.library }}/${{ matrix.library }}/releases/tag/${{ matrix.library }}-${{ steps.release.outputs.version }})
+
+            Check the tarball digest, AROS patches and Docker Image CI result before merging.
+            Rebuild statically linked clients after the new image is published.
+
+      # PRs created with GITHUB_TOKEN cannot rely on pull_request CI starting automatically.
+      - name: Build and link the proposed SDK without publishing
+        if: steps.pr.outputs.pull-request-number
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ steps.pr.outputs.pull-request-head-sha }}
+          BRANCH: deps/ssh2-${{ matrix.library }}
+        run: |
+          test -n "$HEAD_SHA"
+          run_id=$(gh run list --workflow docker-image.yml --event workflow_dispatch \
+            --branch "$BRANCH" --commit "$HEAD_SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run_id" ]; then
+            gh workflow run docker-image.yml --ref "$BRANCH" -f check_ssh2=true
+          fi

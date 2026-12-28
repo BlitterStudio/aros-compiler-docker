@@ -9,6 +9,7 @@ The image is published on Docker Hub: <https://hub.docker.com/r/midwan/aros-comp
 - i386 and x86_64: AROS GCC/binutils cross-toolchain with the AROS SDK (libs + headers) baked into the GCC spec.
 - aarch64: stock Ubuntu 24.04 Clang 18 (`clang-18`, also available as `clang`), plus the AROS SDK, target binutils, and C `collect-aros`. Clang emits AROS-targeted object code; `collect-aros` links it using the SDK and target binutils.
 - **xadmaster.library headers** from [AROS-Contrib](https://github.com/aros-development-team/contrib) — sources that include `<proto/xadmaster.h>` (e.g. dopus5's `xadopus.module`) cross-compile out of the box.
+- **Static [libssh2](ssh2/libssh2.pin) and [OpenSSL](ssh2/openssl.pin)** on `x86_64-aros-v1` only. These are native AROS libraries, separate from the SDK's `libssh`.
 - **LHa for UNIX 1.14i-ac** ([jca02266/lha](https://github.com/jca02266/lha)) — the full read/write LHA tool, so AROS makefiles that produce `.lha` release archives work without falling back to a separate "packager" image.
 - `make`, `gawk`, `file` — the rest of the dopus5 makefile's runtime requirements.
 
@@ -37,6 +38,14 @@ For the native ABIv1 PC build:
 ```bash
 docker run --rm -v "$PWD:/work" midwan/aros-compiler:x86_64-aros-v1 x86_64-aros-gcc source.c -o program
 ```
+
+For an SSH or SFTP client on that target, include `<libssh2.h>` and `<libssh2_sftp.h>` and link in this order:
+
+```sh
+x86_64-aros-gcc client.c -o client -lssh2 -lcrypto -lnet
+```
+
+Pass a `bsdsocket.library` socket to libssh2, not a POSIX file descriptor. The default callbacks use AROSTCP's `MSG_DONTWAIT`. The client needs a running TCP/IP stack and the system entropy source, but no separate installation of OpenSSL or libssh2.
 
 For aarch64, compile with `clang-18 --target=aarch64-aros` (or
 `clang --target=aarch64-aros`):
@@ -77,13 +86,20 @@ The build:
 3. Compiles the AROS GCC/binutils cross-toolchain (`make crosstools`).
 4. Builds the AROS SDK (`make sdk` for ABIv0 and ABIv1; full AROS for ABIv11). The aarch64 C `collect-aros` linker comes from step 3.
 5. Installs the xadmaster.library headers via `make xadmaster-includes`.
-6. For the aarch64 runtime image only, installs stock Ubuntu 24.04 `clang-18` and exposes it as `clang`.
+6. For PC ABIv1, `ssh2/build.sh` applies the AROS-Contrib OpenSSL port and DOpus5's libssh2 patches, installs the libraries and checks that an SFTP client links as ABI 1.
+7. For the aarch64 runtime image only, installs stock Ubuntu 24.04 `clang-18` and exposes it as `clang`.
 
 Expect ~30-60 minutes per variant on a typical CI runner; longer under qemu emulation (e.g. amd64 build on Apple Silicon).
 
 ## CI/CD
 
-GitHub Actions builds all four images on pull requests, pushes to `main`, manual runs and a weekly schedule. Only non-PR runs push to Docker Hub, using the `DOCKER_USERNAME` and `DOCKER_PASSWORD` repository secrets. The PC ABIv1 build stays on its pinned AROS revision until the pin changes.
+GitHub Actions builds all four images on pull requests, pushes to `main`, manual runs and a weekly schedule. Only builds of `main` outside pull requests can publish, using the `DOCKER_USERNAME` and `DOCKER_PASSWORD` repository secrets. The `check_ssh2` manual option builds only PC ABIv1 and never publishes.
+
+### Updating the PC ABIv1 SSH libraries
+
+**Check SSH dependencies** runs daily and on demand. It checks stable upstream releases and opens a separate PR for each library that needs updating. Maintenance releases on the current line take priority over a move to a newer line. Versions and SHA-256 digests live in `ssh2/*.pin`. The updater requires a digest from the upstream GitHub release for each new tarball. The build verifies the downloaded file before unpacking it. The AROS patches stay pinned for manual review.
+
+The updater starts **Docker Image CI** on the proposed branch with `check_ssh2` enabled. Check the build and SFTP link result before merging. If a patch no longer applies, review the port against the new sources. The workflow never merges PRs. Merging to `main` rebuilds and publishes the compiler. Rebuild and redistribute statically linked applications to deliver the fix to users.
 
 ## Image layout
 

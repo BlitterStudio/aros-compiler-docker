@@ -198,6 +198,10 @@ RUN set -eux; \
     mkdir -p /opt/aros-build/bin/${cfg_target}/AROS; \
     mv /tmp/aros-dev-keep /opt/aros-build/bin/${cfg_target}/AROS/${sdk_dir}
 
+# Build against the finished PC SDK, with no build-time dependencies in the runtime image.
+RUN --mount=type=bind,source=ssh2,target=/tmp/ssh2 \
+    if [ "$aros_target" = x86_64-aros-v1 ]; then sh /tmp/ssh2/build.sh; fi
+
 ############################
 # Stage 2: runtime
 ############################
