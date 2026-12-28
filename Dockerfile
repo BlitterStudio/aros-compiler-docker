@@ -3,7 +3,8 @@
 #
 #   aros_target    - "i386-aros" (ABIv0, deadwood2/AROS alt-abiv0 branch)
 #                    "x86_64-aros" (ABIv11, deadwood2/AROS master branch)
-#                    "aarch64-aros" (ABIv11 ARM64, aros-development-team/AROS
+#                    "x86_64-aros-v1" (ABIv1, pinned mainline pc-x86_64)
+#                    "aarch64-aros" (ABIv1 ARM64, aros-development-team/AROS
 #                     master, raspi-aarch64: Raspberry Pi 3/4/5 64-bit port)
 #   ubuntu_release - Ubuntu base image tag (default: 24.04)
 #
@@ -29,7 +30,7 @@
 ARG ubuntu_release=24.04
 ARG aros_target=i386-aros
 # AROS source repo. Empty (the default) selects the per-target upstream
-# (deadwood2 for i386/x86_64, aros-development-team for aarch64); an
+# (deadwood2 for ABIv0/ABIv11, aros-development-team for ABIv1); an
 # explicit --build-arg aros_repo=<url> overrides every target's default.
 ARG aros_repo=
 # AROS-Contrib provides workbench/libs/xad/portable, which is what we
@@ -94,6 +95,9 @@ RUN set -eux; \
 # baked into the cross-gcc spec (used to find ld/as and the SDK sysroot) are
 # valid in the runtime image without any post-build copying.
 #
+# Mainline PC snapshot 20261213-ac8f8469 (2026.12). Keep GCC and SDK in sync.
+ARG x86_64_v1_revision=ac8f8469ba0c2a46f152dbffe4469bc22430d8a3
+
 # Branch / SDK target choice mirrors deadwood2/AROS rebuild.sh selections:
 #   - alt-abiv0 has a clean `make sdk` after `make crosstools` (selection 1)
 #   - deadwood2 master needs a full AROS build to populate collect-aros + linklibs
@@ -107,14 +111,15 @@ RUN set -eux; \
 # add a `make xadmaster-includes` pass to install the xadmaster.library
 # headers (proto/, inline/, clib/, libraries/) into the SDK.
 RUN set -eux; \
-    gitflags="--depth 1"; \
     sdk_dir=Development; \
+    sdk_make_args="-s sdk"; \
+    need_reconfigure=yes; \
+    set --; \
     case "${aros_target}" in \
         i386-aros) \
             branch=alt-abiv0; \
             repo="${aros_repo:-https://github.com/deadwood2/AROS.git}"; \
             cfg_target=linux-i386; \
-            sdk_make_args="-s sdk"; \
             need_reconfigure=no; \
             ;; \
         x86_64-aros) \
@@ -122,32 +127,33 @@ RUN set -eux; \
             repo="${aros_repo:-https://github.com/deadwood2/AROS.git}"; \
             cfg_target=linux-x86_64; \
             sdk_make_args=""; \
-            need_reconfigure=yes; \
             ;; \
-        aarch64-aros) \
-            # ARM64 native port. Lives in aros-development-team/AROS master
-            # (deadwood2/AROS master has no arch/aarch64-all beyond a few
-            # include files); same tree the upstream raspi-aarch64 nightlies
-            # (Raspberry Pi 3/4/5 in 64-bit mode) are built from. Standalone
-            # flavour: cross-compiles with the aarch64-aros GNU toolchain
-            # (the tree's own default gcc and binutils versions) from the
-            # x86_64 host, no ARM host compiler needed.
-            # The ADT tree keeps its translation catalogs in git submodules,
-            # hence the recursive clone. `make crosstools` installs
-            # collect-aros, so after the reconfigure `make sdk` is enough;
-            # a full build also stops on any AROS program that is broken
-            # in master on the day the image is built.
-            branch=master; \
-            gitflags="--depth 1 --recurse-submodules --shallow-submodules"; \
+        x86_64-aros-v1|aarch64-aros) \
             repo="${aros_repo:-https://github.com/aros-development-team/AROS.git}"; \
-            cfg_target=raspi-aarch64; \
             sdk_dir=Developer; \
-            sdk_make_args="-s sdk"; \
-            need_reconfigure=yes; \
+            if [ "${aros_target}" = x86_64-aros-v1 ]; then \
+                cfg_target=pc-x86_64; \
+                set -- --enable-build-type=nightly; \
+            else \
+                branch=master; \
+                cfg_target=raspi-aarch64; \
+            fi; \
             ;; \
         *) echo "Unknown aros_target=${aros_target}" >&2; exit 1;; \
     esac; \
-    git clone ${gitflags} --branch "${branch}" "${repo}" /opt/aros-work/AROS; \
+    src=/opt/aros-work/AROS; \
+    if [ "${aros_target}" = x86_64-aros-v1 ]; then \
+        git init -q "$src"; \
+        git -C "$src" remote add origin "$repo"; \
+        git -C "$src" fetch --depth 1 origin "$x86_64_v1_revision"; \
+        git -C "$src" checkout --detach FETCH_HEAD; \
+    else \
+        git clone --depth 1 --branch "$branch" "$repo" "$src"; \
+    fi; \
+    # Mainline keeps the translation catalogs in submodules.
+    if [ "$sdk_dir" = Developer ]; then \
+        git -C "$src" submodule update --init --recursive --depth 1; \
+    fi; \
     # Sparse-clone of AROS-Contrib pulling only workbench/libs/xad (~6 MB
     # vs 175 MB for the full repo).  The full Contrib tree contains
     # several modules with mmakefile.src files that are broken against
@@ -167,18 +173,15 @@ RUN set -eux; \
         (cd /opt/aros-work/AROS/workbench/devs/AHI && autoconf); \
     fi; \
     mkdir -p /opt/aros-toolchain /opt/aros-build /opt/aros-work/portssources; \
+    git -C "$src" rev-parse HEAD > /opt/aros-toolchain/aros-revision; \
     cd /opt/aros-build; \
-    /opt/aros-work/AROS/configure \
-        --target=${cfg_target} \
+    set -- "$@" --target="${cfg_target}" \
         --with-aros-toolchain-install=/opt/aros-toolchain \
         --with-portssources=/opt/aros-work/portssources; \
+    "$src/configure" "$@"; \
     make -s crosstools -j "$(nproc)"; \
     if [ "${need_reconfigure}" = "yes" ]; then \
-        /opt/aros-work/AROS/configure \
-            --target=${cfg_target} \
-            --with-aros-toolchain=yes \
-            --with-aros-toolchain-install=/opt/aros-toolchain \
-            --with-portssources=/opt/aros-work/portssources; \
+        "$src/configure" "$@" --with-aros-toolchain=yes; \
     fi; \
     make ${sdk_make_args} -j "$(nproc)"; \
     # Install xadmaster.library headers from AROS-Contrib's portable
@@ -228,10 +231,9 @@ COPY --from=builder /opt/lha-bin /opt/lha-bin
 
 # AROS' --with-aros-toolchain-install layout places most cross binaries
 # directly in the install root (e.g. /opt/aros-toolchain/i386-aros-gcc).
-# The aarch64 C `collect-aros` lives in its target bin/ directory, which must
-# precede that root. /opt/lha-bin/bin holds the `lha` binary built from
-# jca02266/lha in the builder stage.
-ENV PATH=/opt/aros-toolchain/${aros_target}/bin:/opt/aros-toolchain:/opt/lha-bin/bin:$PATH
+# Use compiler triples, not Docker tags: both x86_64 ABIs use x86_64-aros.
+# The target's collect-aros must precede the toolchain root.
+ENV PATH=/opt/aros-toolchain/i386-aros/bin:/opt/aros-toolchain/x86_64-aros/bin:/opt/aros-toolchain/aarch64-aros/bin:/opt/aros-toolchain:/opt/lha-bin/bin:$PATH
 
 WORKDIR /work
 
