@@ -38,8 +38,8 @@ jobs:
         with:
           branch: deps/ssh2-${{ matrix.library }}
           add-paths: ssh2/${{ matrix.library }}.pin
-          commit-message: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in the PC ABIv1 SDK
-          title: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in the PC ABIv1 SDK
+          commit-message: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in both ABIv1 SDKs
+          title: Update ${{ matrix.library }} to ${{ steps.release.outputs.version }} in both ABIv1 SDKs
           body: |
             [Upstream release](https://github.com/${{ matrix.library }}/${{ matrix.library }}/releases/tag/${{ matrix.library }}-${{ steps.release.outputs.version }})
 
@@ -47,7 +47,7 @@ jobs:
             Rebuild statically linked clients after the new image is published.
 
       # PRs created with GITHUB_TOKEN cannot rely on pull_request CI starting automatically.
-      - name: Build and link the proposed SDK without publishing
+      - name: Test both ABIv1 SDKs without publishing
         if: steps.pr.outputs.pull-request-number
         env:
           GH_TOKEN: ${{ github.token }}

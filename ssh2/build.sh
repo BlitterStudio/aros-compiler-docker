@@ -1,12 +1,37 @@
 #!/bin/sh
 # Run after make sdk. Keeping this separate lets us update the ports without rebuilding GCC.
 set -eu
-export PATH=/opt/aros-toolchain/x86_64-aros/bin:/opt/aros-toolchain:$PATH
-sdk=$(x86_64-aros-gcc -print-sysroot)
+case "$1" in
+    x86_64-aros-v1) arch=x86_64 ;;
+    aarch64-aros) arch=aarch64 ;;
+    *) echo "Unsupported SSH SDK: $1" >&2; exit 1 ;;
+esac
+target=$arch-aros
+export PATH=/opt/aros-toolchain/$target/bin:/opt/aros-toolchain:$PATH
+sdk=$("$target-gcc" -print-sysroot)
 jobs=$(nproc)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
+
+# On ARM64 use Clang's absolute address model for loadable AROS objects.
+# Let the GCC driver supply the startup files, collect-aros and system libs
+# for CMake link probes and the final client, never for compiling ARM64 C.
+cc=$target-gcc
+cflags=
+if [ "$arch" = aarch64 ]; then
+    cc=clang-18
+    cflags="--target=$target --sysroot=$sdk -D__AROS__ -fno-pic -fno-pie -mcmodel=large \
+-I$sdk/include -idirafter $sdk/include/aros/posixc -idirafter $sdk/include/aros/stdc"
+fi
+cat > toolchain.cmake <<EOF
+set(CMAKE_SYSTEM_NAME Generic)
+set(CMAKE_SYSTEM_PROCESSOR $arch)
+set(CMAKE_C_COMPILER $cc)
+set(CMAKE_AR $target-ar)
+set(CMAKE_RANLIB $target-ranlib)
+set(CMAKE_C_LINK_EXECUTABLE "$target-gcc <LINK_FLAGS> <OBJECTS> -o <TARGET> <LINK_LIBRARIES>")
+EOF
 
 fetch() {
     curl -fsSL --retry 3 -o "$1" "$2"
@@ -25,8 +50,8 @@ case "$openssl" in
     4.1.*) sed -i '/^ #if defined(__GNUC__) .*defined(__ELF__) .*defined(__hpux)$/s/ __GNUC__ >= 2 &&//' ../openssl.diff ;;
 esac
 patch --batch --fuzz=0 -p1 < ../openssl.diff
-AROS_CC=x86_64-aros-gcc AROS_CFLAGS=-O2 AROS_RANLIB=x86_64-aros-ranlib AR=x86_64-aros-ar \
-    ./Configure aros-x86_64-buildsys --prefix=/Developer --openssldir=/Developer/etc/ssl \
+AROS_CC=$cc AROS_CFLAGS="-O2 $cflags" AROS_RANLIB=$target-ranlib AR=$target-ar \
+    ./Configure "aros-$arch-buildsys" --prefix=/Developer --openssldir=/Developer/etc/ssl \
     --libdir=lib threads no-asm no-shared no-tests no-apps
 make -s -j "$jobs" build_libs
 make -s install_dev DESTDIR="${sdk%/Developer}"
@@ -53,8 +78,8 @@ patch --batch --fuzz=0 -p1 < /tmp/ssh2/aros.patch
 
 # AROSTCP uses MSG_DONTWAIT and WaitSelect via libnet. A posixc fcntl or
 # ioctl would act on an unrelated descriptor with the same number.
-cmake -S . -B build -DCMAKE_SYSTEM_NAME=Generic -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
-    -DCMAKE_C_COMPILER=x86_64-aros-gcc -DCMAKE_C_FLAGS=-D__BSD_VISIBLE=1 \
+cmake -S . -B build --toolchain "$work/toolchain.cmake" \
+    -DCMAKE_C_FLAGS="$cflags -D__BSD_VISIBLE=1" \
     -DCMAKE_INSTALL_PREFIX="$sdk" -DCMAKE_FIND_ROOT_PATH="$sdk" \
     -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
     -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON -DCRYPTO_BACKEND=OpenSSL -DOPENSSL_ROOT_DIR="$sdk" \
@@ -68,7 +93,7 @@ sed -i '/^Libs:/s/$/ -lnet/' "$sdk/lib/pkgconfig/libssh2.pc"
 
 # Force both the SFTP and crypto objects into the link. An archive alone can
 # build successfully with unresolved host socket functions.
-x86_64-aros-gcc -x c - -o "$work/client" -lssh2 -lcrypto -lnet <<'EOF'
+"$cc" $cflags -x c - -c -o "$work/client.o" <<'EOF'
 #include <libssh2.h>
 #include <libssh2_sftp.h>
 int main(void) {
@@ -82,4 +107,15 @@ int main(void) {
     return 0;
 }
 EOF
-x86_64-aros-readelf -h "$work/client" | grep -Eq 'ABI Version:[[:space:]]+1$'
+"$target-gcc" "$work/client.o" -o "$work/client" -lssh2 -lcrypto -lnet
+"$target-readelf" -h "$work/client" | grep -Eq 'ABI Version:[[:space:]]+1$'
+if [ "$arch" = aarch64 ]; then
+    "$target-readelf" -rW "$work/client" > "$work/relocs"
+    for suffix in G0_NC G1_NC G2_NC G3; do
+        grep -qw "R_AARCH64_MOVW_UABS_$suffix" "$work/relocs"
+    done
+    if grep -Eq 'R_AARCH64_(ADR_GOT_PAGE|LD64_GOT_LO12_NC)' "$work/relocs"; then
+        echo 'ARM64 SFTP client uses loader-incompatible GOT relocations' >&2
+        exit 1
+    fi
+fi
