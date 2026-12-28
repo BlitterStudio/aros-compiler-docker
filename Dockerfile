@@ -198,9 +198,16 @@ RUN set -eux; \
     mkdir -p /opt/aros-build/bin/${cfg_target}/AROS; \
     mv /tmp/aros-dev-keep /opt/aros-build/bin/${cfg_target}/AROS/${sdk_dir}
 
-# Build against the finished PC SDK, with no build-time dependencies in the runtime image.
+# Install Clang after building the SDK so AROS itself still builds with GCC.
+RUN if [ "$aros_target" = aarch64-aros ]; then \
+        apt-get update && apt-get install -y --no-install-recommends clang-18 && \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
+
 RUN --mount=type=bind,source=ssh2,target=/tmp/ssh2 \
-    if [ "$aros_target" = x86_64-aros-v1 ]; then sh /tmp/ssh2/build.sh; fi
+    case "$aros_target" in \
+        x86_64-aros-v1|aarch64-aros) sh /tmp/ssh2/build.sh "$aros_target" ;; \
+    esac
 
 ############################
 # Stage 2: runtime

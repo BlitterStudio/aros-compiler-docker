@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       check_ssh2:
-        description: Build only the PC ABIv1 image without publishing
+        description: Build both ABIv1 images without publishing
         type: boolean
         default: false
   push:
@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        aros_target: ${{ fromJSON(inputs.check_ssh2 && '["x86_64-aros-v1"]' || '["i386-aros","x86_64-aros","x86_64-aros-v1","aarch64-aros"]') }}
+        aros_target: ${{ fromJSON(inputs.check_ssh2 && '["x86_64-aros-v1","aarch64-aros"]' || '["i386-aros","x86_64-aros","x86_64-aros-v1","aarch64-aros"]') }}
     env:
       PUBLISH: ${{ github.ref == 'refs/heads/main' && !inputs.check_ssh2 && github.event_name != 'pull_request' }}
 
